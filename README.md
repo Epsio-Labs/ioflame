@@ -18,7 +18,7 @@ I/O tracking eBPF probes are attached either to the [block layer](https://docs.k
 
 ## Installation
 Prebuilt static binaries for x86 and ARM are available on the [releases page](https://github.com/Epsio-Labs/ioflame/releases). 
-Alternatively, you can build from source. Rust is required, along with clang and llvm-strip for building the eBPF component. To build, run:
+Alternatively, you can build from source. Rust is required, along with clang and llvm-strip for building the eBPF programs. To build, run:
 
 ```bash
 git clone https://github.com/Epsio-Labs/ioflame
@@ -27,8 +27,13 @@ cargo build --release
 ```
 
 ## Usage
-Running `sudo ioflame` without arguments will load the eBPF programs and start tracing I/O. On Ctrl-C, two flamegraphs will be produced in the current directory, `reads_flamegraph.svg` and `writes_flamegraph.svg`, each containing the bytes read and written to files respectively. The root of the flamegraph will be `/`, with each directory level as a separate "stack frame", see the reads flamegraph example
-above. 
+Running:
+```bash
+sudo ioflame
+```
+will load the eBPF programs and start tracing I/O. On Ctrl-C, two flamegraphs will be produced in the current directory, `reads_flamegraph.svg` and `writes_flamegraph.svg`, each containing the bytes read and written to files respectively.
+
+The root of the flamegraph will be `/`, with each directory level as a separate "stack frame", see the reads flamegraph example above.\
 You can specify different paths for the flame graphs using the `--read-output` and `--write-output` arguments.
 
 If you want to use another tool to display flamegraphs instead of viewing SVGs, you can output the folded format instead:
@@ -58,10 +63,7 @@ and then reading >1024 different files in `/data` will show a single entry `/dat
   their path resolved.
 
 - To keep a low memory footprint, the eBPF maps used to track inode read/write statistics have a  size of 10K entries per CPU by default. If more unique files are accessed than this limit on a single CPU, accesses to new files won't be tracked.\
-The default limit should be enough, but it can be increased with the `--max-entries-per-cpu` argument if needed, e.g.:
-  ```bash
-  sudo ioflame --max-entries-per-cpu 100000
-  ```
+The default limit should be enough, but it can be increased with the `--max-entries-per-cpu` argument if needed.
 
 ## License
 The userspace component is licensed under the Apache license version 2.0. The eBPF component is dual licensed under the MIT and GPL 2.0 licenses.

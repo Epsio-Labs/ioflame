@@ -1,5 +1,6 @@
 target/
-*.svg
+reads_flamegraph.svg
+writes_flamegraph.svg
 .claude/
 *.o
 
