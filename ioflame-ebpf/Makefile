@@ -1,5 +1,6 @@
 CLANG ?= clang
 LLVM_STRIP ?= llvm-strip
+# Also passed via build.rs when comping for arm
 ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
 TARGET := ebpf_probes.o

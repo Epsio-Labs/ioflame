@@ -88,6 +88,10 @@ static void track_new_file(struct file *file, unsigned int fd) {
   if (!is_regular_file_inode(inode) || extract_inode_key(inode, &key) < 0)
     return;
 
+  struct qstr name_str = BPF_CORE_READ(file, f_path.dentry, d_name);
+  const unsigned char *filename;
+  if (bpf_core_read(&filename, sizeof(filename), &name_str.name)) return;
+
   struct fd_install_event *event =
       bpf_ringbuf_reserve(&FD_INSTALL_EVENTS, sizeof(*event), 0);
   if (!event) return;
@@ -98,10 +102,10 @@ static void track_new_file(struct file *file, unsigned int fd) {
   // See https://nakryiko.com/posts/bpf-core-reference-guide/#bpf-core-read-str
   // for why we need to read strings like that
   __builtin_memset(event->filename, 0, sizeof(event->filename));
-  const unsigned char *filename;
-  bpf_core_read(&filename, sizeof(filename), &file->f_path.dentry->d_name);
-  bpf_probe_read_kernel_str(&event->filename, sizeof(event->filename),
-                            filename);
+  u32 len = name_str.len;
+  if (len < sizeof(event->filename)) {
+    bpf_probe_read_kernel_str(&event->filename, len, filename);
+  }
   bpf_ringbuf_submit(event, 0);
 }
 
@@ -109,17 +113,38 @@ static void track_new_file(struct file *file, unsigned int fd) {
 // track_fd_install and do_dup2. io_uring fixed files also does something but we
 // don't support that at the moment
 
+static __always_inline int track_fd_install(unsigned int fd,
+                                            struct file *file) {
+  track_new_file(file, fd);
+  return 0;
+}
+
 SEC("fentry/fd_install")
-int BPF_PROG(track_fd_install, unsigned int fd, struct file *file) {
+int BPF_PROG(track_fd_install_fentry, unsigned int fd, struct file *file) {
+  return track_fd_install(fd, file);
+}
+
+SEC("kprobe/fd_install")
+int BPF_KPROBE(track_fd_install_kprobe, unsigned int fd, struct file *file) {
+  return track_fd_install(fd, file);
+}
+
+static __always_inline int track_do_dup2(void *files, struct file *file,
+                                         unsigned int fd, unsigned int flags) {
   track_new_file(file, fd);
   return 0;
 }
 
 SEC("fentry/do_dup2")
-int BPF_PROG(track_do_dup2, void *files, struct file *file, unsigned int fd,
-             unsigned int flags) {
-  track_new_file(file, fd);
-  return 0;
+int BPF_PROG(track_do_dup2_fentry, void *files, struct file *file,
+             unsigned int fd, unsigned int flags) {
+  return track_do_dup2(files, file, fd, flags);
+}
+
+SEC("kprobe/do_dup2")
+int BPF_KPROBE(track_do_dup2_kprobe, void *files, struct file *file,
+               unsigned int fd, unsigned int flags) {
+  return track_do_dup2(files, file, fd, flags);
 }
 
 // Called by the iomap code for dio. Same signature from 5.15 onwards. We need
@@ -127,9 +152,9 @@ int BPF_PROG(track_do_dup2, void *files, struct file *file, unsigned int fd,
 // easily get the inode. It *is* easy for ext4 and xfs, but not for btrfs which
 // does its own thing. So to avoid per FS logic in the eBPF code we opted for
 // another probe, filtering out dio in submit_bio below so we don't double count
-SEC("fentry/iomap_dio_submit_bio")
-int BPF_PROG(track_iomap_dio_submit_bio, const struct iomap_iter *iter,
-             struct iomap_dio *dio, struct bio *bio, long long pos) {
+static __always_inline int track_iomap_dio_submit_bio(
+    const struct iomap_iter *iter, struct iomap_dio *dio, struct bio *bio,
+    long long pos) {
   if (!dio || !bio) return 0;
 
   struct file *file = BPF_CORE_READ(dio, iocb, ki_filp);
@@ -149,8 +174,22 @@ int BPF_PROG(track_iomap_dio_submit_bio, const struct iomap_iter *iter,
   return 0;
 }
 
-SEC("fentry/submit_bio")
-int BPF_PROG(submit_bio_entry, struct bio *bio) {
+// We need to have 2 variants, both fentry and kprobe, for old(<6.2) ARM64
+// kernels which don't have fentry with arguments. So this double definition
+// repeats for all probes
+SEC("fentry/iomap_dio_submit_bio")
+int BPF_PROG(track_iomap_dio_submit_bio_fentry, const struct iomap_iter *iter,
+             struct iomap_dio *dio, struct bio *bio, long long pos) {
+  return track_iomap_dio_submit_bio(iter, dio, bio, pos);
+}
+
+SEC("kprobe/iomap_dio_submit_bio")
+int BPF_KPROBE(track_iomap_dio_submit_bio_kprobe, const struct iomap_iter *iter,
+               struct iomap_dio *dio, struct bio *bio, long long pos) {
+  return track_iomap_dio_submit_bio(iter, dio, bio, pos);
+}
+
+static __always_inline int track_submit_bio(struct bio *bio) {
   struct page *page = BPF_CORE_READ(bio, bi_io_vec, bv_page);
   // Some FSes support large folios, currently xfs and probably sometime
   // in 6.17, ext4. This means that we might not necessarily have the head page
@@ -199,6 +238,16 @@ int BPF_PROG(submit_bio_entry, struct bio *bio) {
   }
 
   return 0;
+}
+
+SEC("fentry/submit_bio")
+int BPF_PROG(track_submit_bio_fentry, struct bio *bio) {
+  return track_submit_bio(bio);
+}
+
+SEC("kprobe/submit_bio")
+int BPF_KPROBE(track_submit_bio_kprobe, struct bio *bio) {
+  return track_submit_bio(bio);
 }
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
