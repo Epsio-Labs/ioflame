@@ -3,7 +3,7 @@ mod path_resolver;
 mod tracker;
 
 use aya::maps::{PerCpuHashMap, RingBuf};
-use aya::programs::FEntry;
+use aya::programs::{FEntry, KProbe};
 use aya::{Btf, Ebpf};
 use clap::Parser;
 use flamegraph::OutputFormat;
@@ -20,28 +20,43 @@ use tracker::DirTree;
 
 const CLEANUP_THRESHOLD: f32 = 0.8;
 
-fn attach_fentry(
-    ebpf: &mut aya::Ebpf,
-    program_name: &str,
-    kernel_fn: &str,
-    btf: &Btf,
-) -> anyhow::Result<()> {
-    let program: &mut FEntry = ebpf.program_mut(program_name).unwrap().try_into()?;
-    program.load(kernel_fn, btf)?;
-    program.attach()?;
+fn attach_program(ebpf: &mut aya::Ebpf, kernel_fn_name: &str, btf: &Btf) -> anyhow::Result<()> {
+    let fentry_program: &mut FEntry = ebpf
+        .program_mut(&format!("track_{}_fentry", kernel_fn_name))
+        .unwrap()
+        .try_into()?;
+    match fentry_program
+        .load(kernel_fn_name, btf)
+        .and_then(|_| fentry_program.attach())
+    {
+        Ok(_) => {
+            log::info!("Attached {} fentry program", kernel_fn_name);
+            return Ok(());
+        }
+        Err(e) => {
+            log::warn!(
+                "fentry attach failed for {} with error {}. fentry might not be supported, trying kprobe",
+                kernel_fn_name,
+                e
+            );
+        }
+    }
+
+    let program: &mut KProbe = ebpf
+        .program_mut(&format!("track_{}_kprobe", kernel_fn_name))
+        .unwrap()
+        .try_into()?;
+    program.load()?;
+    program.attach(kernel_fn_name, 0)?;
+    log::info!("Attached {} kprobe program", kernel_fn_name);
     Ok(())
 }
 
 fn load_ebpf_programs(ebpf: &mut aya::Ebpf, btf: &Btf) -> anyhow::Result<()> {
-    attach_fentry(ebpf, "submit_bio_entry", "submit_bio", btf)?;
-    attach_fentry(
-        ebpf,
-        "track_iomap_dio_submit_bio",
-        "iomap_dio_submit_bio",
-        btf,
-    )?;
-    attach_fentry(ebpf, "track_fd_install", "fd_install", btf)?;
-    attach_fentry(ebpf, "track_do_dup2", "do_dup2", btf)?;
+    attach_program(ebpf, "submit_bio", btf)?;
+    attach_program(ebpf, "iomap_dio_submit_bio", btf)?;
+    attach_program(ebpf, "fd_install", btf)?;
+    attach_program(ebpf, "do_dup2", btf)?;
     Ok(())
 }
 

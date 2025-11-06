@@ -14,9 +14,18 @@ fn main() -> anyhow::Result<()> {
 
     // will be release or debug according to https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-build-scripts,
     // which matches our makefile expectation
-    let make_target = env::var("PROFILE")?;
+    let make_target = env::var("PROFILE").unwrap();
+    // We use BPF_KPROBE, which access registers, thus needs to know the correct arch
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let bpf_arch = match target_arch.as_str() {
+        "x86_64" => "x86",
+        "aarch64" => "arm64",
+        _ => return Err(anyhow!("Unsupported arch {}", target_arch)),
+    };
+
     let status = Command::new("make")
         .arg(make_target)
+        .arg(format!("ARCH={}", bpf_arch))
         .current_dir(&ebpf_c_dir)
         .status()?;
 
