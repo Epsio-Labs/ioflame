@@ -3,7 +3,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-fn get_file_generation(path: &Path) -> Option<u32> {
+pub fn get_file_generation(path: &Path) -> Option<u32> {
     let file = std::fs::File::open(path).ok()?;
     let fd = file.as_raw_fd();
     let mut generation = 0;

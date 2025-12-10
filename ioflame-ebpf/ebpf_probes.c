@@ -13,7 +13,7 @@
 
 struct {
   __uint(type, BPF_MAP_TYPE_PERCPU_HASH);
-  __uint(max_entries, 10000);
+  __uint(max_entries, 1000000);
   __type(key, struct inode_key);
   __type(value, struct inode_io_stats);
 } INODE_STATS SEC(".maps");

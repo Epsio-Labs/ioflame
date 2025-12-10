@@ -10,6 +10,7 @@ use flamegraph::OutputFormat;
 use ioflame_ebpf_types::{
     fd_install_event as FdInstallEvent, inode_io_stats as InodeIOStats, inode_key as InodeKey,
 };
+use log::Metadata;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::PathBuf;
@@ -17,6 +18,10 @@ use std::sync::{Arc, RwLock};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tracker::DirTree;
+use std::fs;
+use path_resolver::{decode_dev, get_file_generation};
+use std::os::unix::fs::MetadataExt;
+use std::io::Error;
 
 const CLEANUP_THRESHOLD: f32 = 0.8;
 
@@ -66,6 +71,9 @@ struct Args {
     #[arg(long, value_name = "THRESHOLD")]
     compact: Option<usize>,
 
+    #[arg(long, value_name = "EPSIO_PID")]
+    epsio_pid: u64,
+
     #[arg(long, value_enum, default_value = "svg")]
     format: OutputFormat,
 
@@ -83,11 +91,64 @@ struct Args {
 
     #[arg(
         long,
-        default_value = "10000",
+        default_value = "1000000",
         help = "Maximum entries in each per-CPU hash map for tracking inode read/write statistics"
     )]
     max_entries_per_cpu: u32,
 }
+
+
+fn add_inodes_off_all_running_processes(inode_to_path: Arc<RwLock<HashMap<InodeKey, PathBuf>>>, epsio_pid: u64) {
+    let mut inode_to_path = inode_to_path.write().unwrap();
+
+    log::info!("Adding inodes from all running processes to path cache");
+
+    let entries = fs::read_dir(format!("/proc/{}/fdinfo", epsio_pid)).unwrap_or_else(|e| {
+        println!("read_dir failed on Epsio PID ({epsio_pid}): {e}. Are you sure Epsio PID is still up?");
+        std::process::exit(1);
+    });
+
+    for entry in entries {
+
+        // log::info!("Reading fdinfo file:");
+        let entry = entry.unwrap();
+        let path = entry.path();
+       
+
+        if let Ok(content) = fs::read_to_string(&path) {
+            // log::info!("  file has {} bytes", content.len());
+            for line in content.lines() {
+                if line.starts_with("ino:") {
+                    if let Some(ino_str) = line.split_whitespace().nth(1) {
+                        // log::info!("    found inode: {}", ino_str);
+                        if let Ok(ino) = ino_str.parse::<u64>() {
+                            let proc_fd_path = format!("/proc/{}/fd/{}", epsio_pid, entry.file_name().to_str().unwrap());
+                            let link_path = std::fs::read_link(&proc_fd_path).unwrap();
+                            let path_insideproc = format!("/proc/4120876/root{}", link_path.display());
+                            // log::info!("Adding inode {} with path {:?}", ino, link_path);
+                            // Try to resolve
+                            match std::fs::metadata(&path_insideproc) {
+                                Ok(metadata) => {
+                                    let file_inode = metadata.ino();
+                                    let file_dev = decode_dev(metadata.dev());
+                                    let file_gen = get_file_generation(std::path::Path::new(&path_insideproc)).unwrap_or(0);
+                                    
+                                    inode_to_path.entry(InodeKey {
+                                        dev: file_dev,
+                                        ino: ino,
+                                        generation: file_gen
+                                    }).or_insert( link_path);
+                                },
+                                Err(e) => eprintln!("Error: {e}, could not get metadata for path {:?}", &link_path),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 fn handle_fd_install_events(
     ebpf: &mut Ebpf,
@@ -204,6 +265,9 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 log::info!("Received Ctrl-C, syncing data and generating flamegraphs...");
+
+                add_inodes_off_all_running_processes(inode_to_path.clone(), args.epsio_pid);
+
                 let path_cache = inode_to_path.read().unwrap();
                 match dir_tree.sync_and_cleanup(&mut inode_stats, &path_cache) {
                     Ok((count, cleanup_stats)) => {
